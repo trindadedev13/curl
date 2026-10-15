@@ -813,7 +813,9 @@ if(NOT DEFINED _curl_stdlib_cxx)
 endif()
 
 if(CURL_USE_OPENSSL)
-  find_package(OpenSSL REQUIRED)
+  if(NOT TARGET OpenSSL::SSL OR NOT TARGET OpenSSL::Crypto)
+    find_package(OpenSSL REQUIRED)
+  endif()
   set(_ssl_enabled ON)
   set(USE_OPENSSL ON)
 
