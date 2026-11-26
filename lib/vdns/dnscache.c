@@ -97,12 +97,16 @@ UNITTEST void dnsc_id2key(struct dnsc_key *key, struct dnsc_id *id)
   key->len = namelen + 3;
 }
 
-static bool dnsc_id_matches_entry(struct dnsc_id *id,
-                                  struct Curl_dns_entry *dns)
+/* @unittest 3271 */
+UNITTEST bool dnsc_id_matches_entry(struct dnsc_id *id,
+                                    struct Curl_dns_entry *dns);
+UNITTEST bool dnsc_id_matches_entry(struct dnsc_id *id,
+                                    struct Curl_dns_entry *dns)
 {
   return dns &&
-         /* hash key was not truncated  OR */
-         ((dns->hostlen <= (MAX_HOSTCACHE_LEN - 3)) ||
+         /* Neither the requested nor the cached key was truncated. */
+         (((dns->hostlen <= (MAX_HOSTCACHE_LEN - 3)) &&
+           (id->name.len <= (MAX_HOSTCACHE_LEN - 3))) ||
           /* port and host string are the same, case insensitive */
           ((id->port == dns->port) && (id->name.len == dns->hostlen) &&
            /* for most lookups, case is the same, try that first */
@@ -847,19 +851,24 @@ void Curl_dnscache_destroy(struct Curl_dnscache *dns)
 CURLcode Curl_loadhostpairs(struct Curl_easy *data)
 {
   struct Curl_dnscache *dnscache = dnscache_get(data);
-  struct curl_slist *hostp;
   struct dnsc_id id;
   struct dnsc_key key;
+  const char *host, *entry;
+  size_t idx;
 
   if(!dnscache)
     return CURLE_FAILED_INIT;
 
+  if(data->state.resolve_loaded)
+    return CURLE_OK;
+
   /* Default is no wildcard found */
   data->state.wildcard_resolve = FALSE;
 
-  for(hostp = data->state.resolve; hostp; hostp = hostp->next) {
-    const char *host = hostp->data;
+  for(idx = 0; idx < Curl_frzn_strs_count(data->set.resolve); ++idx) {
     struct Curl_str source;
+
+    host = entry = Curl_frzn_strs_get_str(data->set.resolve, idx);
     if(!host)
       continue;
     if(*host == '-') {
@@ -977,7 +986,7 @@ CURLcode Curl_loadhostpairs(struct Curl_easy *data)
       error = FALSE;
 err:
       if(error) {
-        failf(data, "Could not parse CURLOPT_RESOLVE entry '%s'", hostp->data);
+        failf(data, "Could not parse CURLOPT_RESOLVE entry '%s'", entry);
         Curl_freeaddrinfo(head);
         return CURLE_SETOPT_OPTION_SYNTAX;
       }
@@ -1024,13 +1033,13 @@ err:
             addresses, permanent ? "" : " (non-permanent)");
 
       /* Wildcard hostname */
-      if(curlx_str_casecompare(&source, "*")) {
+      if(curlx_str_casecompare2(&source, STRCONST("*"))) {
         infof(data, "RESOLVE *:%u using wildcard", port);
         data->state.wildcard_resolve = TRUE;
       }
     }
   }
-  data->state.resolve = NULL; /* dealt with now */
 
+  data->state.resolve_loaded = TRUE;
   return CURLE_OK;
 }

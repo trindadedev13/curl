@@ -27,12 +27,6 @@
 #include <netinet/in.h>
 #endif
 
-#ifdef HAVE_LINUX_TCP_H
-#include <linux/tcp.h>
-#elif defined(HAVE_NETINET_TCP_H)
-#include <netinet/tcp.h>
-#endif
-
 #include "urldata.h"
 #include "sendf.h"
 #include "curl_trc.h"
@@ -141,9 +135,9 @@ CURLcode Curl_cwriter_def_write(struct Curl_easy *data,
 }
 
 CURLcode Curl_cwriter_def_flush(struct Curl_easy *data,
-                                struct Curl_cwriter *writer)
+                                struct Curl_cwriter *writer, bool eos)
 {
-  return Curl_cwriter_flush(data, writer->next);
+  return Curl_cwriter_flush(data, writer->next, eos);
 }
 
 void Curl_cwriter_def_close(struct Curl_easy *data,
@@ -398,7 +392,7 @@ CURLcode Curl_client_write(struct Curl_easy *data, int type, const char *buf,
   return result;
 }
 
-CURLcode Curl_client_flush(struct Curl_easy *data)
+CURLcode Curl_client_flush(struct Curl_easy *data, bool eos)
 {
   CURLcode result;
 
@@ -409,8 +403,8 @@ CURLcode Curl_client_flush(struct Curl_easy *data)
     DEBUGASSERT(data->req.writer.stack);
   }
 
-  result = Curl_cwriter_flush(data, data->req.writer.stack);
-  CURL_TRC_WRITE(data, "client_flush() -> %d", (int)result);
+  result = Curl_cwriter_flush(data, data->req.writer.stack, eos);
+  CURL_TRC_WRITE(data, "client_flush(eos=%d) -> %d", eos, (int)result);
   return result;
 }
 
@@ -525,10 +519,11 @@ struct Curl_cwriter *Curl_cwriter_get_by_type(struct Curl_easy *data,
   return NULL;
 }
 
-CURLcode Curl_cwriter_unpause(struct Curl_easy *data)
+CURLcode Curl_cwriter_unpause(struct Curl_easy *data, bool flush)
 {
   data->req.writer.paused = FALSE;
-  return Curl_cwriter_flush(data, data->req.writer.stack);
+  return (flush && data->req.writer.stack) ?
+    Curl_cwriter_flush(data, data->req.writer.stack, FALSE) : CURLE_OK;
 }
 
 CURLcode Curl_creader_read(struct Curl_easy *data,
@@ -643,6 +638,7 @@ struct cr_in_ctx {
   BIT(errored);
   BIT(has_used_cb);
   BIT(is_paused);
+  BIT(use_fread);
 };
 
 static CURLcode cr_in_init(struct Curl_easy *data, struct Curl_creader *reader)
@@ -650,6 +646,7 @@ static CURLcode cr_in_init(struct Curl_easy *data, struct Curl_creader *reader)
   struct cr_in_ctx *ctx = reader->ctx;
   ctx->read_cb = data->state.fread_func;
   ctx->cb_user_data = data->state.in;
+  ctx->use_fread = !data->set.is_fread_set;
   ctx->total_len = -1;
   ctx->read_len = 0;
   return CURLE_OK;
@@ -689,6 +686,14 @@ static CURLcode cr_in_read(struct Curl_easy *data,
     nread = ctx->read_cb(buf, 1, blen, ctx->cb_user_data);
     CURL_CBAPI_END(&guard);
     ctx->has_used_cb = TRUE;
+    if(ctx->use_fread && ferror((FILE *)ctx->cb_user_data)) {
+      failf(data, "Error reading upload data");
+      ctx->errored = TRUE;
+      ctx->error_result = CURLE_READ_ERROR;
+      *pnread = 0;
+      *peos = FALSE;
+      return CURLE_READ_ERROR;
+    }
   }
 
   switch(nread) {
@@ -1142,8 +1147,13 @@ static CURLcode do_init_reader_stack(struct Curl_easy *data,
 #endif
     ) {
     result = cr_lc_add(data);
-    if(result)
+    if(result) {
+      /* Adding the line-conversion reader failed. Undo the publication of
+       * `r` so no freed reader remains reachable from
+       * `data->req.reader.stack`, and free the readers already installed. */
+      cl_reset_reader(data);
       return result;
+    }
   }
 
   return result;
@@ -1192,17 +1202,12 @@ CURLcode Curl_creader_add(struct Curl_easy *data,
 
 CURLcode Curl_creader_set(struct Curl_easy *data, struct Curl_creader *r)
 {
-  CURLcode result;
-
   DEBUGASSERT(r);
   DEBUGASSERT(r->crt);
   DEBUGASSERT(r->phase == CURL_CR_CLIENT);
 
   cl_reset_reader(data);
-  result = do_init_reader_stack(data, r);
-  if(result)
-    Curl_creader_free(data, r);
-  return result;
+  return do_init_reader_stack(data, r);
 }
 
 CURLcode Curl_client_read(struct Curl_easy *data, char *buf, size_t blen,
@@ -1227,7 +1232,8 @@ CURLcode Curl_client_read(struct Curl_easy *data, char *buf, size_t blen,
     data->req.reader_started = TRUE;
   }
 
-  if(Curl_rlimit_active(&data->progress.ul.rlimit)) {
+  if(Curl_rlimit_active(&data->progress.ul.rlimit) &&
+     !(data->conn->scheme->flags & PROTOPT_NONETWORK)) {
     curl_off_t ul_avail = Curl_rlimit_avail(&data->progress.ul.rlimit, NULL);
     if(ul_avail <= 0) {
       result = CURLE_OK;

@@ -43,11 +43,11 @@
 
 static ParameterError getstr(char **str, const char *val, bool allowblank)
 {
-  if(*str)
-    curlx_safefree(*str);
   DEBUGASSERT(val);
   if(!allowblank && !val[0])
     return PARAM_BLANK_STRING;
+  if(*str)
+    curlx_free(*str);
 
   *str = curlx_strdup(val);
   if(!*str)
@@ -59,11 +59,11 @@ static ParameterError getstr(char **str, const char *val, bool allowblank)
 static ParameterError getstrn(char **str, const char *val,
                               size_t len, bool allowblank)
 {
-  if(*str)
-    curlx_safefree(*str);
   DEBUGASSERT(val);
   if(!allowblank && !val[0])
     return PARAM_BLANK_STRING;
+  if(*str)
+    curlx_free(*str);
 
   *str = curlx_memdup0(val, len);
   if(!*str)
@@ -713,6 +713,12 @@ static ParameterError data_urlencode(const char *nextarg,
       return PARAM_NO_MEM;
     size = 0;
   }
+  if(size > INT_MAX) {
+    /* curl_easy_escape() takes an int length */
+    errorf("too much data to URL encode");
+    curlx_free(postdata);
+    return PARAM_BAD_USE;
+  }
   else {
     char *enc = curl_easy_escape(NULL, postdata, (int)size);
     curlx_safefree(postdata); /* no matter if it worked or not */
@@ -1150,7 +1156,7 @@ static ParameterError parse_url(struct OperationConfig *config,
       f = curlx_fopen(&nextarg[1], FOPEN_READTEXT);
     if(f) {
       curlx_dyn_init(&line, 8092);
-      while(my_get_line(f, &line, &error)) {
+      while(my_get_line(f, &line, &error, NULL)) {
         const char *ptr = curlx_dyn_ptr(&line);
         err = add_url(config, ptr, TRUE);
         if(err)
@@ -1309,7 +1315,7 @@ static ParameterError parse_header(struct OperationConfig *config,
       struct dynbuf line;
       bool error = FALSE;
       curlx_dyn_init(&line, 1024 * 100);
-      while(my_get_line(file, &line, &error)) {
+      while(my_get_line(file, &line, &error, NULL)) {
         const char *ptr = curlx_dyn_ptr(&line);
         err = add2list(cmd == C_PROXY_HEADER ? /* --proxy-header? */
                        &config->proxyheaders :

@@ -97,7 +97,7 @@ struct Curl_schannel_cred {
   CredHandle cred_handle;
   TCHAR *sni_hostname;
   HCERTSTORE client_cert_store;
-  int refcount;
+  LONG refcount; /* atomic, use Interlocked*() */
 };
 
 struct Curl_schannel_ctxt {
@@ -118,6 +118,8 @@ struct schannel_ssl_backend_data {
   struct sbuffer decdata;
   struct Curl_schannel_cred *cred;
   struct Curl_schannel_ctxt *ctxt;
+  SecBuffer shutdown_token;
+  size_t shutdown_offset;
   SecPkgContext_StreamSizes stream_sizes;
   unsigned long req_flags, ret_flags;
   CURLcode recv_unrecoverable_err; /* schannel_recv had an unrecoverable err */
@@ -132,6 +134,7 @@ struct schannel_ssl_backend_data {
   BIT(use_alpn); /* true if ALPN is used for this connection */
   BIT(use_manual_cred_validation); /* true if manual cred validation is used */
   BIT(sent_shutdown);
+  BIT(shutdown_generated);
   /* encdata_is_incomplete: if encdata contains only a partial record that
      cannot be decrypted without another recv() (that is, status is
      SEC_E_INCOMPLETE_MESSAGE) then set this true. after recv() adds more
@@ -140,7 +143,7 @@ struct schannel_ssl_backend_data {
 };
 
 struct schannel_cert_share {
-  unsigned char CAinfo_blob_digest[CURL_SHA256_DIGEST_LENGTH];
+  uint8_t CAinfo_blob_digest[CURL_SHA256_DIGEST_LENGTH];
   size_t CAinfo_blob_size;           /* CA info blob size */
   char *CAfile;                      /* CAfile path used to generate
                                         certificate store */
